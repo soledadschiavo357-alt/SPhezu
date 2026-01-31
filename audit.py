@@ -24,7 +24,7 @@ class Config:
         self.root_dir = os.path.abspath(root_dir)
         self.base_url = None
         self.keywords = []
-        self.ignore_paths = ['.git', 'node_modules', '__pycache__', '.idea', '.vscode']
+        self.ignore_paths = ['.git', 'node_modules', '__pycache__', '.idea', '.vscode', 'MasterTool']
         self.ignore_urls_startswith = ['/go/', 'cdn-cgi', 'javascript:', 'mailto:', '#', 'tel:']
         self.ignore_files_contain = ['google', '404.html']
         self._auto_configure()

@@ -127,12 +127,41 @@ def get_blog_posts():
                 
                 # Extract Image
                 image = ''
-                # 1. Try og:image
-                img_meta = soup.find('meta', property='og:image')
-                if img_meta and img_meta.get('content'):
-                    image = img_meta['content']
                 
-                # 2. Try Schema
+                # 1. Try First Image in Body (Hero Image)
+                if not image:
+                    # Search specifically within article content to avoid picking up nav/footer/recommendation images
+                    content_area = soup.find('article') or soup.find('main') or soup.body
+                    
+                    if content_area:
+                        # Exclude recommended reading section from search if it exists
+                        # (We iterate to find the first image that is NOT in excluded sections)
+                        all_imgs = content_area.find_all('img')
+                        for img in all_imgs:
+                            # Check if image is inside recommended-reading
+                            if img.find_parent(class_='recommended-reading'):
+                                continue
+                            # Check if image is inside nav or footer (if main/body was used)
+                            if img.find_parent('nav') or img.find_parent('footer'):
+                                continue
+                                
+                            if img.get('src'):
+                                image = img['src']
+                                break
+                    
+                    # Fallback to global search if no structured content found, but be careful
+                    if not image:
+                         first_img = soup.find('img')
+                         if first_img and first_img.get('src'):
+                             image = first_img['src']
+
+                # 2. Try og:image
+                if not image:
+                    img_meta = soup.find('meta', property='og:image')
+                    if img_meta and img_meta.get('content'):
+                        image = img_meta['content']
+                
+                # 3. Try Schema
                 if not image and schema_tag:
                     try:
                         data = json.loads(schema_tag.string)
@@ -141,12 +170,6 @@ def get_blog_posts():
                     except:
                         pass
 
-                # 3. Try First Image in Body
-                if not image:
-                    first_img = soup.find('img')
-                    if first_img and first_img.get('src'):
-                        image = first_img['src']
-                
                 # 4. Fallback Default Image
                 if not image:
                     image = "https://images.unsplash.com/photo-1614680376593-902f74cf0d41?q=80&w=800&auto=format&fit=crop"
@@ -339,82 +362,175 @@ def process_blog_posts(nav_html, footer_html, favicons, posts):
         # 3. Smart Recommendation (at bottom of article)
         article = body.find('article')
         if article:
-            # Check if recommendation already exists to avoid duplicates (optional, but good practice)
-            # We will just append it. If it exists, maybe we should remove old one?
-            # Let's assume we append a section with a specific ID or class
+            # --- CTA Injection Start ---
+            # Remove existing CTAs to ensure clean state and avoid duplicates
+            
+            # We need to collect them first to avoid modifying the tree while iterating
+            divs_to_remove = []
+            
+            # Strategy: Identify CTA blocks by class or content heuristics
+            for div in article.find_all('div'):
+                classes = div.get('class', [])
+                
+                # 1. Remove our own standard CTA (identified by class)
+                if 'article-cta' in classes:
+                    divs_to_remove.append(div)
+                    continue
+                
+                # 2. Identify Legacy CTAs
+                # Common traits: text-center, rounded borders, contains link to pricing/homepage with CTA text
+                is_legacy_candidate = False
+                
+                # Heuristic A: Visual style (centered + rounded + bg/border)
+                if 'text-center' in classes and any(c.startswith('rounded') for c in classes):
+                    # Check content
+                    text = div.get_text()
+                    # Keywords found in various legacy CTAs
+                    keywords = [
+                        "准备好升级体验了吗", 
+                        "想要无广告", 
+                        "想要最省心的离线下载体验", 
+                        "决定好了吗",
+                        "加入 Spotify",
+                        "高性价比"
+                    ]
+                    if any(k in text for k in keywords):
+                        is_legacy_candidate = True
+                
+                # Heuristic B: Specific link targets with CTA-like text
+                if not is_legacy_candidate:
+                    for a in div.find_all('a'):
+                        href = a.get('href', '')
+                        a_text = a.get_text()
+                        if ('pricing' in href or href == '/') and \
+                           ('上车' in a_text or '合租' in a_text or '试用' in a_text or '价格' in a_text):
+                            # Ensure it's a block-level CTA wrapper, not just a link in text
+                            # (The wrapper usually has padding or margin)
+                            if any(c.startswith('p-') or c.startswith('m-') or c.startswith('mt-') for c in classes):
+                                is_legacy_candidate = True
+                                break
+                
+                if is_legacy_candidate:
+                    # Double check we aren't removing the recommended reading section (which also has divs)
+                    if 'recommended-reading' in classes or div.find_parent(class_='recommended-reading'):
+                        continue
+                        
+                    divs_to_remove.append(div)
+
+            # Deduplicate and remove (remove from bottom up to avoid issues, though decompose handles it)
+            # Use set to avoid removing same element twice if matched multiple times
+            for div in set(divs_to_remove):
+                div.decompose()
+            
+            # Inject single CTA with Compact & Clean Design
+            print(f"Injecting Premium CTA for {post['filename']}...")
+            
+            # Container: More compact (p-6), neutral background (bg-[#151515]), consistent with other cards
+            cta_div = soup.new_tag('div', attrs={'class': 'article-cta mt-12 p-6 bg-[#151515] rounded-2xl border border-white/5 text-center relative overflow-hidden group'})
+            
+            # Subtle Background effect (Glow only on hover)
+            bg_effect = soup.new_tag('div', attrs={'class': 'absolute inset-0 bg-green-500/0 group-hover:bg-green-500/5 transition duration-500'})
+            cta_div.append(bg_effect)
+            
+            # Content Container
+            content_div = soup.new_tag('div', attrs={'class': 'relative z-10'})
+            
+            # Title: Smaller (text-xl), less margin
+            cta_h3 = soup.new_tag('h3', attrs={'class': 'text-white font-bold mb-2 text-xl'})
+            cta_h3.string = "想要无广告、无限切歌的完美体验？"
+            
+            # Description: Smaller (text-sm), compact margin
+            cta_p = soup.new_tag('p', attrs={'class': 'text-gray-400 text-sm mb-6 max-w-md mx-auto'})
+            cta_p.append("加入 Spotify Premium 家庭组，低至 ")
+            
+            price_span = soup.new_tag('span', attrs={'class': 'text-sp-green font-bold'})
+            price_span.string = "¥0.5/天"
+            
+            cta_p.append(price_span)
+            cta_p.append("，解锁全部功能。")
+            
+            # Button: Compact pill, ensure text visibility and override article link styles
+            # Use !text-black and !no-underline to override .article-content a styles
+            cta_a = soup.new_tag('a', href='/#pricing', attrs={'class': 'inline-flex items-center justify-center px-6 py-2.5 rounded-full bg-sp-green !text-black font-bold text-sm hover:bg-[#16be55] transition shadow-lg hover:shadow-green-500/20 transform hover:-translate-y-0.5 !no-underline'})
+            cta_a.append("立即上车 ") # Append text explicitly
+            
+            icon = soup.new_tag('i', attrs={'class': 'fa-solid fa-bolt ml-1.5'})
+            cta_a.append(icon)
+            
+            content_div.append(cta_h3)
+            content_div.append(cta_p)
+            content_div.append(cta_a)
+            
+            cta_div.append(content_div)
+            
+            article.append(cta_div)
+            # --- CTA Injection End ---
+
+            # Recommended Reading Section (Auto-generated)
+            # Find 4 random posts (excluding current one)
+            other_posts = [p for p in posts if p['filename'] != post['filename']]
+            import random
+            recommended = random.sample(other_posts, min(4, len(other_posts)))
+            
+            rec_html = '<div class="recommended-reading mt-12 pt-8 border-t border-white/10">'
+            rec_html += '<h4 class="text-xl font-bold text-white mb-6">推荐阅读</h4>'
+            rec_html += '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">'
+            
+            for rec_post in recommended:
+                rec_image = rec_post['image'] if rec_post['image'] else 'https://images.unsplash.com/photo-1614680376593-902f74cf0d41?q=80&w=400&auto=format&fit=crop'
+                
+                # Optimized Card Design - Version 27 (Title Cleanup)
+                # Feedback: Titles finally visible, but need to remove "| SPhezu.top" suffix.
+                # Fix: Add a string replacement step for the title.
+                
+                rec_html = '<div class="recommended-reading mt-12 pt-8 border-t border-white/10">'
+                rec_html += '<h4 class="text-lg font-bold text-white mb-6">推荐阅读</h4>'
+                rec_html += '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">'
+                
+                for rec_post in recommended:
+                    rec_image = rec_post['image'] if rec_post['image'] else 'https://images.unsplash.com/photo-1614680376593-902f74cf0d41?q=80&w=400&auto=format&fit=crop'
+                    
+                    # Clean up the title: remove " | SPhezu.top" and similar suffixes
+                    clean_title = rec_post['title'].split('|')[0].strip()
+                    clean_title = clean_title.split(' - ')[0].strip() # Also remove dash separators if present
+                    
+                    rec_html += f'''
+                    <a href="/blog/{rec_post['filename'].replace('.html', '')}" class="group block bg-[#151515] rounded-xl border border-white/5 hover:border-green-500/30 transition-all duration-300 hover:-translate-y-1 !no-underline p-3 h-24 overflow-hidden relative">
+                        <div class="grid grid-cols-[5rem_1fr] gap-4 h-full">
+                            <!-- Thumbnail -->
+                            <div class="relative w-full h-full rounded-lg overflow-hidden">
+                                <img src="{rec_image}" alt="{clean_title}" class="absolute inset-0 w-full h-full object-cover">
+                                <div class="absolute top-1 left-1 z-10">
+                                    <span class="bg-black/80 text-white text-[9px] px-1.5 py-0.5 rounded border border-white/20">推荐</span>
+                                </div>
+                            </div>
+                            
+                            <!-- Content -->
+                            <div class="flex flex-col justify-between h-full min-w-0 py-0.5">
+                                <!-- Title: Forced inline style for font-size to override any global styles -->
+                                <h3 class="font-bold text-white group-hover:text-sp-green transition m-0 p-0" style="font-size: 12px !important; line-height: 1.4 !important; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;">{clean_title}</h3>
+                                
+                                <!-- Date Row -->
+                                <div class="flex items-center text-[10px] text-gray-400 mt-auto">
+                                    <i class="fa-regular fa-calendar mr-1.5 shrink-0"></i>
+                                    <span class="truncate">{rec_post['date']}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </a>
+                    '''
+                rec_html += '</div></div>'
+            rec_html += '</div></div>'
+            
+            # Check if recommendation already exists
             existing_rec = article.find('div', class_='recommended-reading')
             if existing_rec:
                 existing_rec.decompose()
-                
-            rec_div = soup.new_tag('div', attrs={'class': 'recommended-reading mt-12 pt-8 border-t border-white/10'})
-            rec_title = soup.new_tag('h4', attrs={'class': 'text-xl font-bold text-white mb-6'})
-            rec_title.string = "推荐阅读"
-            rec_div.append(rec_title)
             
-            rec_grid = soup.new_tag('div', attrs={'class': 'grid grid-cols-1 md:grid-cols-3 gap-6'})
-            
-            # Get 3 random OTHER posts
-            other_posts = [p for p in posts if p['filename'] != post['filename']]
-            recommendations = other_posts[:3] # Take first 3
-            
-            for rec in recommendations:
-                # Article Card Structure matching blog/index.html but more compact
-                card = soup.new_tag('a', href=rec['url'], attrs={'class': 'group block bg-[#151515] rounded-2xl overflow-hidden border border-white/5 hover:border-green-500/30 transition-all duration-300 hover:-translate-y-2'})
-                
-                # Image Section (Compact height)
-                img_container = soup.new_tag('div', attrs={'class': 'relative h-40 overflow-hidden'})
-                overlay = soup.new_tag('div', attrs={'class': 'absolute inset-0 bg-black/20 group-hover:bg-transparent transition z-10'})
-                
-                img_src = rec['image'] if rec['image'] else "https://images.unsplash.com/photo-1614680376593-902f74cf0d41?q=80&w=800&auto=format&fit=crop"
-                img = soup.new_tag('img', src=img_src, alt=rec['title'], attrs={'class': 'w-full h-full object-cover transform group-hover:scale-110 transition duration-700'})
-                
-                # Badge
-                badge_div = soup.new_tag('div', attrs={'class': 'absolute top-3 left-3 z-20'})
-                badge = soup.new_tag('span', attrs={'class': 'bg-sp-green/90 backdrop-blur text-black text-[10px] font-bold px-2.5 py-0.5 rounded-full'})
-                badge.string = "推荐"
-                badge_div.append(badge)
-                
-                img_container.append(overlay)
-                img_container.append(img)
-                img_container.append(badge_div)
-                
-                # Content Section (Compact padding)
-                content_div = soup.new_tag('div', attrs={'class': 'p-5'})
-                
-                h3 = soup.new_tag('h3', attrs={'class': 'text-lg font-bold text-white mb-2 group-hover:text-sp-green transition line-clamp-1'})
-                h3.string = rec['title']
-                
-                p = soup.new_tag('p', attrs={'class': 'text-gray-400 text-xs line-clamp-2 mb-3'})
-                p.string = rec['description']
-                
-                # Meta Footer
-                meta_div = soup.new_tag('div', attrs={'class': 'flex items-center text-[10px] text-gray-500'})
-                
-                # Date
-                cal_icon = soup.new_tag('i', attrs={'class': 'fa-regular fa-calendar mr-1.5'})
-                date_span = soup.new_tag('span')
-                date_span.string = rec['date']
-                
-                # Read More
-                read_more = soup.new_tag('span', attrs={'class': 'text-sp-green group-hover:underline ml-auto'})
-                read_more.string = "阅读 "
-                arrow = soup.new_tag('i', attrs={'class': 'fa-solid fa-arrow-right ml-0.5'})
-                read_more.append(arrow)
-                
-                meta_div.append(cal_icon)
-                meta_div.append(date_span)
-                meta_div.append(read_more)
-                
-                content_div.append(h3)
-                content_div.append(p)
-                content_div.append(meta_div)
-                
-                card.append(img_container)
-                card.append(content_div)
-                rec_grid.append(card)
-                
-            rec_div.append(rec_grid)
-            article.append(rec_div)
+            # Append new recommendation section
+            # We need to parse the HTML string back to soup objects
+            rec_soup = BeautifulSoup(rec_html, 'html.parser')
+            article.append(rec_soup)
             
         # 4. Clean Internal Links in Body
         for a in body.find_all('a'):
